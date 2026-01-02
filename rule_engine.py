@@ -2,9 +2,7 @@ import pandas as pd
 from datetime import timedelta
 
 def get_customer_history(df, customer_id, current_time):
-    """
-    Get past transactions of a customer before current transaction time
-    """
+    # This function retrieves a customer's past transaction history before the current transaction.
     history = df[
         (df["IC Number"] == customer_id) &
         (df["Date & Time"] < current_time)
@@ -13,6 +11,8 @@ def get_customer_history(df, customer_id, current_time):
     return history
 
 def rule_unusual_merchant(row, history):
+    # This rule checks if a customer is making a transaction with a merchant category that they haven’t interacted with recently.
+    # Flags transactions if the number of previous unique merchants is greater than 5.
     reasons = []
 
     previous_merchants = history["Merchant Category Code (MCC)"].unique()
@@ -23,6 +23,8 @@ def rule_unusual_merchant(row, history):
     return reasons
 
 def rule_high_value(row, history):
+    # This rule flags high-value transactions that significantly exceed the customer’s usual spending.
+    # A transaction is flagged if its amount exceeds the higher of RM 500 or 5 times the customer's average spend
     reasons = []
 
     avg_spend = history["Amount (MYR)"].mean()
@@ -34,6 +36,9 @@ def rule_high_value(row, history):
     return reasons
 
 def rule_repeated_small(row, history):
+    # This rule detects if a customer has made multiple small transactions in a short time window,
+    #   which may indicate suspicious activity.
+    # A transaction is flagged if there are 3 or more small transactions (< RM 10) within a 15-minute window.
     reasons = []
 
     window_start = row["Date & Time"] - timedelta(minutes=15)
@@ -49,6 +54,8 @@ def rule_repeated_small(row, history):
     return reasons
 
 def rule_cross_location(row, history):
+    # This rule checks for rapid cross-location transactions, which could indicate fraudulent activity.
+    # A transaction is flagged if it occurs in a different city than the last transaction within a 30-minute window.
     reasons = []
 
     window_start = row["Date & Time"] - timedelta(minutes=30)
@@ -66,6 +73,8 @@ def rule_cross_location(row, history):
     return reasons
 
 def rule_income_mismatch(row):
+    # This rule checks if a transaction amount exceeds the expected income capacity based on the customer’s income profile.
+    # A transaction is flagged if its amount exceeds 1.2 times the customer’s income_max.
     reasons = []
 
     income_max = row.get("income_max")
@@ -78,6 +87,9 @@ def rule_income_mismatch(row):
     return reasons
 
 def rule_student_high_spend(row):
+    # This rule flags high-value transactions made by customers identified as "Student",
+    #   who are expected to have lower spending capacity.
+    # A transaction is flagged if the amount exceeds RM 3000 for "Student" customers.
     reasons = []
 
     if row.get("Employment Status") == "Student":
@@ -87,6 +99,8 @@ def rule_student_high_spend(row):
     return reasons
 
 def rule_unknown_income(row):
+    # This rule flags high-value transactions for customers with unknown income information and who are unemployed.
+    # A transaction is flagged if the customer is unemployed and the amount exceeds RM 5000.
     reasons = []
 
     income_max = row.get("income_max")
@@ -99,7 +113,29 @@ def rule_unknown_income(row):
 
     return reasons
 
+def rule_retiree_high_value(row):
+    # Flags high-value transactions for retirees with unknown income.
+    # Assumes retirees may have savings, so threshold is higher than unemployed.
+    reasons = []
+
+    income_max = row.get("income_max")
+    amount = row.get("Amount (MYR)")
+    employment = row.get("Employment Status")
+
+    if pd.isna(income_max) and pd.notna(amount) and employment == "Retired":
+        if amount > 10000:  # higher threshold than unemployed
+            reasons.append("High-value transaction (retiree) with unknown income")
+
+    return reasons
+
+
 def rule_self_employed_high_value(row):
+    """
+    This rule checks for unusually high-value transactions by self-employed individuals,
+        who may have a higher capacity for large transactions.
+    A transaction is flagged if it exceeds RM 20000 for self-employed customers or 2 times the income_max.
+        If income_max is unknown, flag transactions exceeding RM 50000.
+    """
     reasons = []
 
     employment = row.get("Employment Status")
@@ -150,5 +186,6 @@ def apply_rule_engine(row, full_df):
     reasons += rule_student_high_spend(row)
     reasons += rule_unknown_income(row)
     reasons += rule_self_employed_high_value(row)
+    reasons += rule_retiree_high_value(row)
 
     return reasons
