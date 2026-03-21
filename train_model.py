@@ -15,7 +15,7 @@ from preprocessing import preprocess_data
 
 # Load datasets
 kyc_df = pd.read_csv("KYC_Dataset.csv")
-txn_df = pd.read_csv("Transaction_Dataset.csv")
+txn_df = pd.read_csv("Transaction_Datasets.csv")
 
 # Merge KYC + Transactions
 df = txn_df.merge(
@@ -59,7 +59,7 @@ X_train_res, y_train_res = smote.fit_resample(X_train, y_train)
 
 # Train model
 model = RandomForestClassifier(
-    n_estimators=80, # Initially i put 200 or 100, all get 1.0 for everything
+    n_estimators=100,
     class_weight="balanced",
     random_state=42,
     n_jobs=-1

@@ -15,10 +15,27 @@ def rule_unusual_merchant(row, history):
     # Flags transactions if the number of previous unique merchants is greater than 5.
     reasons = []
 
-    previous_merchants = history["Merchant Category Code (MCC)"].unique()
+    # Last 30 days
+    recent_history = history[
+        history["Date & Time"] >= row["Date & Time"] - timedelta(days=30)
+    ]
 
-    if row["Merchant Category Code (MCC)"] not in previous_merchants and len(previous_merchants) > 5:
+    previous_merchants = recent_history["Merchant Category Code (MCC)"].astype(str).unique()
+
+    current_mcc = str(row["Merchant Category Code (MCC)"])
+
+    if (
+        current_mcc not in previous_merchants
+        and len(previous_merchants) >= 5
+    ):
         reasons.append("Unusual merchant category")
+   
+    """
+    print("\nDEBUG")
+    print("Current MCC:", current_mcc)
+    print("Previous MCCs:", previous_merchants)
+    print("Count:", len(previous_merchants))
+    """
 
     return reasons
 
@@ -38,14 +55,14 @@ def rule_high_value(row, history):
 def rule_repeated_small(row, history):
     # This rule detects if a customer has made multiple small transactions in a short time window,
     #   which may indicate suspicious activity.
-    # A transaction is flagged if there are 3 or more small transactions (< RM 10) within a 15-minute window.
+    # A transaction is flagged if there are more than 3 small transactions (< RM 10) within a 15-minute window.
     reasons = []
 
     window_start = row["Date & Time"] - timedelta(minutes=15)
 
     recent_small = history[
         (history["Date & Time"] >= window_start) &
-        (history["Amount (MYR)"] < 10)
+        (history["Amount (MYR)"] <= 10)
     ]
 
     if len(recent_small) >= 3:
@@ -55,7 +72,7 @@ def rule_repeated_small(row, history):
 
 def rule_cross_location(row, history):
     # This rule checks for rapid cross-location transactions, which could indicate fraudulent activity.
-    # A transaction is flagged if it occurs in a different city than the last transaction within a 30-minute window.
+    # A transaction is flagged if it occurs in a different location than the last transaction within a 30-minute window.
     reasons = []
 
     window_start = row["Date & Time"] - timedelta(minutes=30)
@@ -65,9 +82,9 @@ def rule_cross_location(row, history):
     ]
 
     if not recent_txns.empty:
-        last_location = recent_txns.iloc[-1]["City"]
+        last_location = recent_txns.iloc[-1]["Location"]
 
-        if row["City"] != last_location:
+        if row["Location"] != last_location:
             reasons.append("Rapid cross-location transaction")
 
     return reasons

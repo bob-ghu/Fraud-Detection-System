@@ -18,7 +18,7 @@ from preprocessing import preprocess_data
 
 # Load datasets
 kyc_df = pd.read_csv("KYC_Dataset.csv")
-txn_df = pd.read_csv("Transaction_Dataset.csv")
+txn_df = pd.read_csv("Transaction_Datasets.csv")
 
 # Merge
 df = txn_df.merge(
