@@ -13,10 +13,11 @@ from sklearn.metrics import (
 )
 
 from preprocessing import preprocess_data
+from sklearn.impute import SimpleImputer
 
 # Load datasets
 kyc_df = pd.read_csv("KYC_Dataset.csv")
-txn_df = pd.read_csv("Transaction_Dataset.csv")
+txn_df = pd.read_csv("Transaction_Datasets.csv")
 
 # Merge KYC + Transactions
 df = txn_df.merge(
@@ -44,6 +45,22 @@ X_train, X_test, y_train, y_test = train_test_split(
     stratify=y,
     random_state=42
 )
+
+# Handle NaN before SMOTE
+imputer = SimpleImputer(strategy="median")
+
+X_train = pd.DataFrame(
+    imputer.fit_transform(X_train),
+    columns=X_train.columns
+)
+
+X_test = pd.DataFrame(
+    imputer.transform(X_test),
+    columns=X_test.columns
+)
+
+# Save imputer
+joblib.dump(imputer, "imputer.pkl")
 
 # Train Decision Tree
 model = DecisionTreeClassifier(
@@ -75,3 +92,4 @@ joblib.dump(model, "fraud_model.pkl")
 
 print("\nDecision Tree model saved as fraud_model.pkl")
 print("Feature columns saved as feature_columns.pkl")
+print("Imputers saved as imputer.pkl")

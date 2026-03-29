@@ -13,22 +13,26 @@ def get_customer_history(df, customer_id, current_time):
 def rule_unusual_merchant(row, history):
     # This rule checks if a customer is making a transaction with a merchant category that they haven’t interacted with recently.
     # Flags transactions if the number of previous unique merchants is greater than 5.
+    # Considers only the last 15 days of transaction history, and flags the transaction only if the amount is unusually high 
+    #   (greater of RM 250 or 2.5 times the customer's average spending).
     reasons = []
 
-    # Last 30 days
+    # Last 15 days
     recent_history = history[
-        history["Date & Time"] >= row["Date & Time"] - timedelta(days=30)
+        history["Date & Time"] >= row["Date & Time"] - timedelta(days=15)
     ]
 
     previous_merchants = recent_history["Merchant Category Code (MCC)"].astype(str).unique()
-
     current_mcc = str(row["Merchant Category Code (MCC)"])
+    avg_spend = history["Amount (MYR)"].mean()
 
     if (
         current_mcc not in previous_merchants
         and len(previous_merchants) >= 5
     ):
-        reasons.append("Unusual merchant category")
+        if pd.notna(avg_spend):
+            if row["Amount (MYR)"] > max(250, avg_spend * 2.5):
+                reasons.append("Unusual merchant category")
    
     """
     print("\nDEBUG")
@@ -40,7 +44,8 @@ def rule_unusual_merchant(row, history):
     return reasons
 
 def rule_high_value(row, history):
-    # This rule flags high-value transactions that significantly exceed the customer’s usual spending.
+    # This rule flags high-value transactions that significantly exceed the customer’s usual spending
+    #   (The first transaction will not be flagged since there's no prior spending history to calculate an average spend).
     # A transaction is flagged if its amount exceeds the higher of RM 500 or 5 times the customer's average spend
     reasons = []
 
@@ -72,7 +77,7 @@ def rule_repeated_small(row, history):
 
 def rule_cross_location(row, history):
     # This rule checks for rapid cross-location transactions, which could indicate fraudulent activity.
-    # A transaction is flagged if it occurs in a different location than the last transaction within a 30-minute window.
+    # A transaction is flagged if it occurs in a different location (city) than the last transaction within a 30-minute window.
     reasons = []
 
     window_start = row["Date & Time"] - timedelta(minutes=30)
@@ -96,10 +101,11 @@ def rule_income_mismatch(row):
 
     income_max = row.get("income_max")
     amount = row.get("Amount (MYR)")
+    employment = row.get("Employment Status")
 
-    if pd.notna(income_max) and pd.notna(amount):
-        if income_max > 0 and amount > income_max * 1.2:
-            reasons.append("Transaction exceeds expected income capacity")
+    if pd.notna(income_max) and income_max > 0 and pd.notna(amount):
+        if income_max > 0 and amount > income_max * 1.2 and employment != "Self-Employed":
+            reasons.append("Exceeds expected income capacity")
 
     return reasons
 
@@ -140,7 +146,7 @@ def rule_retiree_high_value(row):
     employment = row.get("Employment Status")
 
     if pd.isna(income_max) and pd.notna(amount) and employment == "Retired":
-        if amount > 10000:  # higher threshold than unemployed
+        if amount > 10000:  # Higher threshold than unemployed
             reasons.append("High-value transaction (retiree) with unknown income")
 
     return reasons
@@ -150,8 +156,10 @@ def rule_self_employed_high_value(row):
     """
     This rule checks for unusually high-value transactions by self-employed individuals,
         who may have a higher capacity for large transactions.
-    A transaction is flagged if it exceeds RM 20000 for self-employed customers or 2 times the income_max.
-        If income_max is unknown, flag transactions exceeding RM 50000.
+    Transactions of RM 20,000 or less are considered normal and are not flagged. 
+        For transactions above RM 20,000, the rule evaluates the customer income level if available.
+        If income_max is known, a transaction is flagged as “unusually high” when it exceeds twice the income_max.
+        It is further escalated to “very high” if the transaction exceeds both twice the income_max and RM 50,000.
     """
     reasons = []
 
@@ -166,15 +174,15 @@ def rule_self_employed_high_value(row):
 
         # Flag only if extremely abnormal
         if pd.notna(income_max) and income_max > 0:
-            if amount > income_max * 2:
-                reasons.append(
-                    "Unusually high transaction for self-employed profile"
-                )
-        else:
-            if amount > 50000:
+            if amount > income_max * 2 and amount > 50000:
                 reasons.append(
                     "Very high transaction for self-employed profile"
                 )
+            else:
+                if amount > income_max * 2:
+                    reasons.append(
+                        "Unusually high transaction for self-employed profile"
+                    )
 
     return reasons
 

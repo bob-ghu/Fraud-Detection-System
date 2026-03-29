@@ -15,6 +15,7 @@ from sklearn.metrics import (
 )
 from imblearn.over_sampling import SMOTE
 from preprocessing import preprocess_data
+from sklearn.impute import SimpleImputer
 
 # Load datasets
 kyc_df = pd.read_csv("KYC_Dataset.csv")
@@ -46,6 +47,22 @@ X_train, X_test, y_train, y_test = train_test_split(
     stratify=y,
     random_state=42
 )
+
+# Handle NaN before SMOTE
+imputer = SimpleImputer(strategy="median")
+
+X_train = pd.DataFrame(
+    imputer.fit_transform(X_train),
+    columns=X_train.columns
+)
+
+X_test = pd.DataFrame(
+    imputer.transform(X_test),
+    columns=X_test.columns
+)
+
+# Save imputer
+joblib.dump(imputer, "imputer.pkl")
 
 # SMOTE (safe for small data)
 smote = SMOTE(sampling_strategy=0.8, random_state=42)
@@ -83,3 +100,4 @@ joblib.dump(model, "fraud_model.pkl")
 
 print("\nLogistic Regression model saved as fraud_model.pkl")
 print("Feature columns saved as feature_columns.pkl")
+print("Imputers saved as imputer.pkl")

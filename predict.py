@@ -5,13 +5,14 @@
 import pandas as pd
 import joblib
 
-from preprocessing import preprocess_data
+from preprocessing import preprocess_data, parse_income_range
 
 from rule_engine import apply_rule_engine
 
 # Load model artifacts
 model = joblib.load("fraud_model.pkl")
 feature_columns = joblib.load("feature_columns.pkl")
+imputer = joblib.load("imputer.pkl")
 
 print("Model and feature schema loaded successfully.")
 
@@ -44,6 +45,13 @@ df["Amount (MYR)"] = (
     .astype(float)
 )
 
+# Parse income BEFORE rules
+income_parsed = df["Income Range"].apply(parse_income_range)
+
+df["income_min"] = income_parsed.apply(lambda x: x[0])
+df["income_max"] = income_parsed.apply(lambda x: x[1])
+df["income_mid"] = income_parsed.apply(lambda x: x[2])
+
 rule_results = []
 
 for idx, row in df.iterrows():
@@ -65,11 +73,17 @@ X = preprocess_data(
     is_training=False
 )
 
+# Apply same imputer as training
+X = pd.DataFrame(
+    imputer.transform(X),
+    columns=X.columns
+)
+
 # Predict fraud score
 ml_scores = model.predict_proba(X)[:, 1]
 
 # Decision logic
-THRESHOLD = 0.6
+THRESHOLD = 0.6 # Can change to 0.7 possibly lesser false positives
 decisions = ["FRAUD" if score >= THRESHOLD else "LEGIT" for score in ml_scores]
 
 results = []
@@ -98,5 +112,7 @@ for i in range(len(df)):
 results_df = pd.DataFrame(results)
 
 pd.set_option("display.max_rows", None)
+pd.set_option("display.max_colwidth", None)
+
 print("\nFinal Fraud Detection Results")
 print(results_df)

@@ -2,6 +2,32 @@ import pandas as pd
 import re
 import numpy as np
 
+def parse_income_range(val):
+        if pd.isna(val):
+            return np.nan, np.nan, np.nan
+
+        val = str(val)
+
+        # Normalize text
+        val = val.replace("MYR", "").replace("RM", "")
+        val = val.replace(",", "")
+        val = val.replace("–", "-")
+        val = val.strip()
+
+        # Case: < MYR 2000
+        if "<" in val:
+            max_val = float(re.findall(r"\d+", val)[0])
+            return 0.0, max_val, max_val / 2
+
+        # Case: range MYR 5001-8000
+        nums = re.findall(r"\d+", val)
+        if len(nums) == 2:
+            min_val = float(nums[0])
+            max_val = float(nums[1])
+            return min_val, max_val, (min_val + max_val) / 2
+            
+        return np.nan, np.nan, np.nan
+
 def preprocess_data(df: pd.DataFrame, feature_columns=None, is_training=False):
     """
     Shared preprocessing for training (train_model.py) and prediction (predict.py)
@@ -45,32 +71,6 @@ def preprocess_data(df: pd.DataFrame, feature_columns=None, is_training=False):
             df["Amount (MYR)"],
             errors="coerce"
         )
-    
-    def parse_income_range(val):
-        if pd.isna(val):
-            return np.nan, np.nan, np.nan
-
-        val = str(val)
-
-        # Normalize text
-        val = val.replace("MYR", "").replace("RM", "")
-        val = val.replace(",", "")
-        val = val.replace("–", "-")
-        val = val.strip()
-
-        # Case: < MYR 2000
-        if "<" in val:
-            max_val = float(re.findall(r"\d+", val)[0])
-            return 0.0, max_val, max_val / 2
-
-        # Case: range MYR 5001-8000
-        nums = re.findall(r"\d+", val)
-        if len(nums) == 2:
-            min_val = float(nums[0])
-            max_val = float(nums[1])
-            return min_val, max_val, (min_val + max_val) / 2
-            
-        return np.nan, np.nan, np.nan
 
     if "Income Range" in df.columns:
         income_parsed = df["Income Range"].apply(parse_income_range)
@@ -92,7 +92,17 @@ def preprocess_data(df: pd.DataFrame, feature_columns=None, is_training=False):
     num_cols = df.select_dtypes(include=["int64", "float64"]).columns
     cat_cols = df.select_dtypes(include=["object"]).columns
 
-    df[num_cols] = df[num_cols].fillna(df[num_cols].median())
+    # Exclude income columns from median fill
+    income_cols = ["income_min", "income_max", "income_mid"]
+
+    num_cols_no_income = [col for col in num_cols if col not in income_cols]
+
+    # Fill ONLY non-income numeric columns
+    df[num_cols_no_income] = df[num_cols_no_income].fillna(
+        df[num_cols_no_income].median()
+    )
+
+    # Keep income columns as NaN (important for rule based code)
     df[cat_cols] = df[cat_cols].fillna("UNKNOWN")
 
     # Encode categoricals
