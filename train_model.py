@@ -16,7 +16,7 @@ from sklearn.impute import SimpleImputer
 
 # Load datasets
 kyc_df = pd.read_csv("KYC_Dataset.csv")
-txn_df = pd.read_csv("Transaction_Datasets.csv")
+txn_df = pd.read_csv("Transaction_Datasetss.csv")
 
 # Merge KYC + Transactions
 df = txn_df.merge(
@@ -88,7 +88,8 @@ model.fit(X_train_res, y_train_res)
 y_pred = model.predict(X_test)
 y_prob = model.predict_proba(X_test)[:, 1]
 
-print("\nModel Performance:")
+# Results Output
+print("\nRandom Forest Model Performance:")
 print("\n-----------------------")
 print("Accuracy :", accuracy_score(y_test, y_pred))
 print("Precision:", precision_score(y_test, y_pred, zero_division=0))

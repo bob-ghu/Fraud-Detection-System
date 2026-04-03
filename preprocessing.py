@@ -44,11 +44,6 @@ def preprocess_data(df: pd.DataFrame, feature_columns=None, is_training=False):
     ], errors="ignore")
 
     # Feature engineering
-    if "Date of Birth" in df.columns:
-        df["Date of Birth"] = pd.to_datetime(df["Date of Birth"], errors="coerce")
-        df["age"] = (pd.Timestamp.now() - df["Date of Birth"]).dt.days // 365
-        df = df.drop(columns=["Date of Birth"])
-
     if "Date & Time" in df.columns:
         df["Date & Time"] = pd.to_datetime(
             df["Date & Time"],

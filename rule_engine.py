@@ -199,9 +199,9 @@ def apply_rule_engine(row, full_df):
     )
 
     # debugging
-    if not history.empty:
+    """if not history.empty:
         print(f"\nHistory found for IC {row['IC Number']}:")
-        print(history)
+        print(history)"""
 
     reasons += rule_unusual_merchant(row, history)
     reasons += rule_high_value(row, history)
