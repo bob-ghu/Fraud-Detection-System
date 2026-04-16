@@ -1,4 +1,5 @@
 import pandas as pd
+import numpy as np
 import joblib
 from sklearn.model_selection import train_test_split
 from sklearn.ensemble import RandomForestClassifier
@@ -15,8 +16,8 @@ from preprocessing import preprocess_data
 from sklearn.impute import SimpleImputer
 
 # Load datasets
-kyc_df = pd.read_csv("KYC_Dataset.csv")
-txn_df = pd.read_csv("Transaction_Datasetss.csv")
+kyc_df = pd.read_csv("KYC_Data.csv")
+txn_df = pd.read_csv("Transaction_Data5k.csv")
 
 # Merge KYC + Transactions
 df = txn_df.merge(
@@ -71,22 +72,27 @@ X_test = pd.DataFrame(
 joblib.dump(imputer, "imputer.pkl")
 
 # SMOTE (TRAIN ONLY)
-smote = SMOTE(random_state=42)
-X_train_res, y_train_res = smote.fit_resample(X_train, y_train)
+#smote = SMOTE(random_state=42)
+#X_train_res, y_train_res = smote.fit_resample(X_train, y_train)
 
 # Train model
 model = RandomForestClassifier(
-    n_estimators=100,
+    n_estimators=300,
+    max_depth=None,
+    min_samples_split=2,
+    min_samples_leaf=1,
     class_weight="balanced",
     random_state=42,
     n_jobs=-1
 )
 
-model.fit(X_train_res, y_train_res)
+model.fit(X_train, y_train)
 
 # Evaluation
-y_pred = model.predict(X_test)
 y_prob = model.predict_proba(X_test)[:, 1]
+
+THRESHOLD = 0.25
+y_pred = (y_prob > THRESHOLD).astype(int)
 
 # Results Output
 print("\nRandom Forest Model Performance:")
@@ -104,8 +110,23 @@ print(classification_report(y_test, y_pred))
 joblib.dump(model, "fraud_model.pkl")
 
 # debugging
-print(X.columns.tolist())
+#print(X.columns.tolist())
 
 print("\nModel saved as fraud_model.pkl")
 print("Feature columns saved as feature_columns.pkl")
 print("Imputers saved as imputer.pkl")
+
+"""# Use this to find the best threshold
+thresholds = np.arange(0.01, 0.5, 0.01)
+
+best_f1 = 0
+best_thresh = 0.5
+
+for t in thresholds:
+    preds = (y_prob > t).astype(int)
+    f1 = f1_score(y_test, preds)
+    if f1 > best_f1:
+        best_f1 = f1
+        best_thresh = t
+
+print("Best threshold:", best_thresh)"""

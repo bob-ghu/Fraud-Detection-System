@@ -1,6 +1,7 @@
 # Fraud prediction with fraud score (probability)
 # Aligned with train_model.py (KYC + Transaction features)
 # Fraud prediction using real transaction + KYC data
+# Hybrid fraud prediction using ML score + weighted rule score
 
 import pandas as pd
 import joblib
@@ -17,8 +18,8 @@ imputer = joblib.load("imputer.pkl")
 print("Model and feature schema loaded successfully.")
 
 # Load incoming data
-kyc_df = pd.read_csv("KYC_Dataset.csv")
-txn_df = pd.read_csv("Transaction_Datasetss.csv")
+kyc_df = pd.read_csv("KYC_Data.csv")
+txn_df = pd.read_csv("Transaction_Data5k.csv")
 
 # Predict any number of transactions (change index as needed)
 txn_row = txn_df.iloc[:]
@@ -54,19 +55,18 @@ df["income_mid"] = income_parsed.apply(lambda x: x[2])
 
 rule_results = []
 
-for idx, row in df.iterrows():
+for _, row in df.iterrows():
     rule_flags = apply_rule_engine(row, df)
 
     rule_results.append({
         "Transaction ID": row["Transaction ID"],
-        "Rule Flags": rule_flags
+        "Rule Flags": rule_flags,
+        "Rule Count": len(rule_flags)
     })
 
 rule_df = pd.DataFrame(rule_results)
 
-transaction_id = df["Transaction ID"].iloc[0]
-
-# Preprocess (PREDICTION)
+# Preprocess for ML prediction
 X = preprocess_data(
     df,
     feature_columns=feature_columns,
@@ -79,32 +79,45 @@ X = pd.DataFrame(
     columns=X.columns
 )
 
-# Predict fraud score
+# Predict ML fraud probabilities
 ml_scores = model.predict_proba(X)[:, 1]
 
-# Decision logic
-THRESHOLD = 0.6 # Can change to 0.7 possibly lesser false positives
-decisions = ["FRAUD" if score >= THRESHOLD else "LEGIT" for score in ml_scores]
+# Hybrid decision logic
+THRESHOLD = 0.6
+RULE_WEIGHT = 0.2     # Each triggered rule adds 0.2
+MAX_RULE_BOOST = 0.5    # Cap total rule contribution
 
 results = []
 
 for i in range(len(df)):
     txn_id = df.iloc[i]["Transaction ID"]
     rule_flags = rule_df.iloc[i]["Rule Flags"]
+    rule_count = rule_df.iloc[i]["Rule Count"]
     ml_score = ml_scores[i]
 
+    # Weighted rule score
+    rule_score = min(rule_count * RULE_WEIGHT, MAX_RULE_BOOST)
+
+    # Final combined fraud score
+    final_score = min(ml_score + rule_score, 1.0)
+
+    # Final decision
+    decision = "FRAUD" if final_score >= THRESHOLD else "LEGIT"
+
+    # Reason text
     if rule_flags:
-        decision = "FRAUD"
-        reason = "; ".join(rule_flags)
-        fraud_score = max(ml_score, 0.9)  # rules override
+        reason = (
+            f"ML score = {ml_score:.4f}; "
+            f"Rules triggered ({rule_count}): " + "; ".join(rule_flags)
+        )
     else:
-        decision = "FRAUD" if ml_score >= THRESHOLD else "LEGIT"
-        reason = f"ML score = {ml_score:.4f}"
-        fraud_score = ml_score
+        reason = f"ML score = {ml_score:.4f}; No rules triggered"
 
     results.append({
         "Transaction ID": txn_id,
-        "Fraud Score": round(fraud_score, 4),
+        "ML Score": round(ml_score, 4),
+        "Rule Score": round(rule_score, 4),
+        "Fraud Score": round(final_score, 4),
         "Decision": decision,
         "Reason": reason
     })
@@ -113,6 +126,8 @@ results_df = pd.DataFrame(results)
 
 pd.set_option("display.max_rows", None)
 pd.set_option("display.max_colwidth", None)
+pd.set_option("display.width", None)
+pd.set_option("display.max_columns", None)
 
 print("\nFinal Fraud Detection Results")
 print(results_df)
