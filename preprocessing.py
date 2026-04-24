@@ -3,34 +3,104 @@ import re
 import numpy as np
 
 def parse_income_range(val):
-        if pd.isna(val):
-            return np.nan, np.nan, np.nan
-
-        val = str(val)
-
-        # Normalize text
-        val = val.replace("MYR", "").replace("RM", "")
-        val = val.replace(",", "")
-        val = val.replace("–", "-")
-        val = val.strip()
-
-        # Case: < MYR 2000
-        if "<" in val:
-            max_val = float(re.findall(r"\d+", val)[0])
-            return 0.0, max_val, max_val / 2
-
-        # Case: range MYR 5001-8000
-        nums = re.findall(r"\d+", val)
-        if len(nums) == 2:
-            min_val = float(nums[0])
-            max_val = float(nums[1])
-            return min_val, max_val, (min_val + max_val) / 2
-            
+    if pd.isna(val):
         return np.nan, np.nan, np.nan
+
+    val = str(val)
+
+    # Normalize text
+    val = val.replace("MYR", "").replace("RM", "")
+    val = val.replace(",", "")
+    val = val.replace("–", "-")
+    val = val.strip()
+
+    # Case: < MYR 2000
+    if "<" in val:
+        max_val = float(re.findall(r"\d+", val)[0])
+        return 0.0, max_val, max_val / 2
+
+    # Case: range MYR 5001-8000
+    nums = re.findall(r"\d+", val)
+    if len(nums) == 2:
+        min_val = float(nums[0])
+        max_val = float(nums[1])
+        return min_val, max_val, (min_val + max_val) / 2
+
+    return np.nan, np.nan, np.nan
+
+
+def compute_velocity_features(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Compute per-customer behavioral and velocity features.
+    """
+
+    df = df.sort_values(["IC Number", "Date & Time"]).copy()
+
+    # Hours since last transaction
+    df["prev_txn_time"] = df.groupby("IC Number")["Date & Time"].shift(1)
+    df["hours_since_last_txn"] = (
+        df["Date & Time"] - df["prev_txn_time"]
+    ).dt.total_seconds() / 3600
+
+    df = df.drop(columns=["prev_txn_time"])
+
+    df["cust_avg_amount"] = (
+        df.groupby("IC Number")["Amount (MYR)"]
+        .transform(lambda x: x.expanding().mean().shift(1))
+    )
+    df["cust_std_amount"] = (
+        df.groupby("IC Number")["Amount (MYR)"]
+        .transform(lambda x: x.expanding().std().shift(1))
+    )
+
+    # Amount z-score vs customer's own history
+    df["amount_zscore_cust"] = (
+        (df["Amount (MYR)"] - df["cust_avg_amount"])
+        / (df["cust_std_amount"] + 1e-6)
+    )
+
+    # Ratio of this transaction to the customer's historical average
+    df["amount_vs_cust_avg"] = (
+        df["Amount (MYR)"] / (df["cust_avg_amount"] + 1e-6)
+    )
+
+    # Number of transactions this customer has made so far (history depth)
+    df["txn_count_history"] = (
+        df.groupby("IC Number").cumcount()  # 0-indexed count of prior rows
+    )
+
+    # Location change flag
+    df["prev_location"] = df.groupby("IC Number")["Location"].shift(1)
+    df["location_changed"] = (
+        (df["Location"] != df["prev_location"]) & df["prev_location"].notna()
+    ).astype(int)
+    df = df.drop(columns=["prev_location"])
+
+    # New MCC flag
+    def _new_mcc_flag(group):
+        seen = set()
+        flags = []
+        for mcc in group:
+            flags.append(1 if mcc not in seen else 0)
+            seen.add(mcc)
+        return flags
+
+    mcc_col = df["Merchant Category Code (MCC)"].astype(str)
+    df["new_mcc_flag"] = (
+        df.assign(_mcc_str=mcc_col)
+        .groupby("IC Number")["_mcc_str"]
+        .transform(lambda x: _new_mcc_flag(x.tolist()))
+    )
+
+    # Drop helper columns
+    df = df.drop(columns=["_mcc_str"], errors="ignore")
+
+    return df
+
 
 def preprocess_data(df: pd.DataFrame, feature_columns=None, is_training=False):
     """
-    Shared preprocessing for training (train_model.py) and prediction (predict.py)
+    Shared preprocessing for training (train_model.py) and prediction (predict.py).
     """
 
     # Drop PII
@@ -43,17 +113,18 @@ def preprocess_data(df: pd.DataFrame, feature_columns=None, is_training=False):
         "Street Address"
     ], errors="ignore")
 
-    # Feature engineering
+    # Datetime features
     if "Date & Time" in df.columns:
         df["Date & Time"] = pd.to_datetime(
             df["Date & Time"],
-            format="%m/%d/%Y %H:%M",
+            format="%d/%m/%Y %H:%M",
             errors="coerce"
         )
         df["txn_hour"] = df["Date & Time"].dt.hour
         df["txn_dayofweek"] = df["Date & Time"].dt.dayofweek
         df = df.drop(columns=["Date & Time"])
 
+    # Amount cleaning + amount-based features
     if "Amount (MYR)" in df.columns:
         df["Amount (MYR)"] = (
             df["Amount (MYR)"]
@@ -61,43 +132,60 @@ def preprocess_data(df: pd.DataFrame, feature_columns=None, is_training=False):
             .str.replace("RM", "", regex=False)
             .str.replace(",", "", regex=False)
         )
+        df["Amount (MYR)"] = pd.to_numeric(df["Amount (MYR)"], errors="coerce")
 
-        df["Amount (MYR)"] = pd.to_numeric(
-            df["Amount (MYR)"],
-            errors="coerce"
-        )
+        # Log-transform: compresses the RM 300 vs RM 13,000 skew into a
+        # near-normal distribution.
+        df["log_amount"] = np.log1p(df["Amount (MYR)"])
 
+        # Rounded amount flag: fraudsters frequently transact in round
+        # numbers (e.g. RM 5000.00, RM 10000.00).
+        df["amount_is_round"] = (df["Amount (MYR)"] % 100 == 0).astype(int)
+
+    # Income parsing
     if "Income Range" in df.columns:
         income_parsed = df["Income Range"].apply(parse_income_range)
-
         df["income_min"] = income_parsed.apply(lambda x: x[0])
         df["income_max"] = income_parsed.apply(lambda x: x[1])
         df["income_mid"] = income_parsed.apply(lambda x: x[2])
-
         df = df.drop(columns=["Income Range"])
 
-    # Drop unused columns
+    # Amount-to-income ratio
+    if "Amount (MYR)" in df.columns and "income_mid" in df.columns:
+        df["amount_to_income_ratio"] = (
+            df["Amount (MYR)"] / (df["income_mid"] + 1e-6)
+        )
+        # Flag for customers with no income data at all
+        df["has_income_data"] = df["income_mid"].notna().astype(int)
+
+    # Drop columns unused by the ML model
     df = df.drop(columns=[
         "Transaction ID",
         "Merchant Name",
         "Card Expiration Date"
     ], errors="ignore")
 
-    # Handle missing values
+    # Missing value handling
     num_cols = df.select_dtypes(include=["int64", "float64"]).columns
     cat_cols = df.select_dtypes(include=["object"]).columns
 
-    # Exclude income columns from median fill
-    income_cols = ["income_min", "income_max", "income_mid"]
+    protected_nan_cols = [
+        "income_min", "income_max", "income_mid",
+        "hours_since_last_txn",
+        "cust_avg_amount", "cust_std_amount",
+        "amount_zscore_cust", "amount_vs_cust_avg",
+        "amount_to_income_ratio",
+    ]
 
-    num_cols_no_income = [col for col in num_cols if col not in income_cols]
+    num_cols_to_fill = [
+        col for col in num_cols if col not in protected_nan_cols
+    ]
 
-    # Fill ONLY non-income numeric columns
-    df[num_cols_no_income] = df[num_cols_no_income].fillna(
-        df[num_cols_no_income].median()
+    df[num_cols_to_fill] = df[num_cols_to_fill].fillna(
+        df[num_cols_to_fill].median()
     )
 
-    # Keep income columns as NaN (important for rule based code)
+    # Keep columns as NaN
     df[cat_cols] = df[cat_cols].fillna("UNKNOWN")
 
     # Encode categoricals

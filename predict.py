@@ -6,8 +6,7 @@
 import pandas as pd
 import joblib
 
-from preprocessing import preprocess_data, parse_income_range
-
+from preprocessing import preprocess_data, parse_income_range, compute_velocity_features
 from rule_engine import apply_rule_engine
 
 # Load model artifacts
@@ -31,10 +30,10 @@ df = txn_row.merge(
     how="left"
 )
 
-# Parse datetime & amount FOR RULE ENGINE
+# Parse Date & Time and Amount (MYR)
 df["Date & Time"] = pd.to_datetime(
     df["Date & Time"],
-    format="%m/%d/%Y %H:%M",
+    format="%d/%m/%Y %H:%M",
     errors="coerce"
 )
 
@@ -46,13 +45,21 @@ df["Amount (MYR)"] = (
     .astype(float)
 )
 
-# Parse income BEFORE rules
+# Parse income BEFORE rules (rule engine needs income_min/max/mid)
 income_parsed = df["Income Range"].apply(parse_income_range)
-
 df["income_min"] = income_parsed.apply(lambda x: x[0])
 df["income_max"] = income_parsed.apply(lambda x: x[1])
 df["income_mid"] = income_parsed.apply(lambda x: x[2])
 
+# Compute velocity + behavioral features.
+df = df.reset_index(drop=True)
+original_order = df.index.tolist()
+
+df = compute_velocity_features(df)
+
+df = df.loc[original_order].reset_index(drop=True)
+
+# Rule engine
 rule_results = []
 
 for _, row in df.iterrows():
@@ -84,8 +91,8 @@ ml_scores = model.predict_proba(X)[:, 1]
 
 # Hybrid decision logic
 THRESHOLD = 0.6
-RULE_WEIGHT = 0.2     # Each triggered rule adds 0.2
-MAX_RULE_BOOST = 0.5    # Cap total rule contribution
+RULE_WEIGHT = 0.2      # Each triggered rule adds 0.2
+MAX_RULE_BOOST = 0.5   # Cap total rule contribution
 
 results = []
 
