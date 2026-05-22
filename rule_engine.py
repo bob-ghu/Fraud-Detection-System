@@ -1,3 +1,5 @@
+# rule_engine.py
+
 import pandas as pd
 from datetime import timedelta
 
@@ -17,7 +19,7 @@ def rule_unusual_merchant(row, history):
     #   (greater of RM 250 or 2.5 times the customer's average spending).
     reasons = []
 
-    # Last 15 days
+    # Consider only the customer's recent transactions within the last 15 days
     recent_history = history[
         history["Date & Time"] >= row["Date & Time"] - timedelta(days=15)
     ]
@@ -26,6 +28,7 @@ def rule_unusual_merchant(row, history):
     current_mcc = str(row["Merchant Category Code (MCC)"])
     avg_spend = history["Amount (MYR)"].mean()
 
+    # Flag only if the merchant category is new and the customer has at least 5 previous merchant categories for comparison.
     if (
         current_mcc not in previous_merchants
         and len(previous_merchants) >= 5
@@ -46,7 +49,7 @@ def rule_unusual_merchant(row, history):
 def rule_high_value(row, history):
     # This rule flags high-value transactions that significantly exceed the customer’s usual spending
     #   (The first transaction will not be flagged since there's no prior spending history to calculate an average spend).
-    # A transaction is flagged if its amount exceeds the higher of RM 500 or 5 times the customer's average spend
+    # A transaction is flagged if its amount exceeds the higher of RM 500 or 5 times the customer's average spend.
     reasons = []
 
     avg_spend = history["Amount (MYR)"].mean()
@@ -168,7 +171,7 @@ def rule_self_employed_high_value(row):
     income_max = row.get("income_max")
 
     if employment == "Self-Employed" and pd.notna(amount):
-        # Allow up to RM 20,000 without flag
+        # Allow up to RM 20,000 without flag.
         if amount <= 20000:
             return reasons
 
