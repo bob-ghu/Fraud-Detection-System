@@ -773,3 +773,63 @@ span.flatpickr-weekday,
   opacity: 0.8;
   cursor: grabbing; /* Changes the cursor to indicate dragging */
 }
+
+/* ── Print-to-PDF: dashboard "Download PDF report" (Export Phase 3) ──────────
+   The button removes the .dark class and dispatches a resize before printing
+   (see DashboardPage), so the report prints in light theme with ApexCharts
+   reflowed. These rules set the page geometry and ensure colors/charts print. */
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 14mm 12mm;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  /* Reclaim the centered layout padding for full-width report content. */
+  main,
+  .mx-auto {
+    max-width: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+
+  /* Keep a card, chart, or table from being split across a page break. */
+  .break-avoid {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}
+
+/* Dynamic Island notification pill — slide/scale in from the top. */
+@keyframes island-in {
+  from { transform: translateY(-1.5rem) scale(0.96); opacity: 0; }
+  to   { transform: translateY(0) scale(1); opacity: 1; }
+}
+.animate-island-in {
+  animation: island-in 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+}
+/* …and fade/slide back up when it auto-dismisses (phone-style). */
+@keyframes island-out {
+  from { transform: translateY(0) scale(1); opacity: 1; }
+  to   { transform: translateY(-1rem) scale(0.96); opacity: 0; }
+}
+.animate-island-out {
+  animation: island-out 0.4s cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+
+/* New row flowing into a live table — fade up + a brief brand highlight, so it
+   eases in instead of popping. (Highlight, not transform, to avoid <tr> jitter.) */
+@keyframes row-in {
+  0%   { opacity: 0; background-color: rgba(70, 95, 255, 0.12); }
+  60%  { opacity: 1; background-color: rgba(70, 95, 255, 0.08); }
+  100% { opacity: 1; background-color: transparent; }
+}
+.animate-row-in {
+  animation: row-in 0.7s ease-out;
+}

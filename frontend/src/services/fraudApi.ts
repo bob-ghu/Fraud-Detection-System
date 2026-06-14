@@ -67,6 +67,11 @@ export interface Transaction {
   created_by: string;
   created_at: string;
 
+  // Card freeze (present on list + detail endpoints, not on customer-history)
+  card_frozen?: boolean;
+  card_frozen_at?: string;        // ISO; freeze time = first fraud on the card
+  card_frozen_reasons?: string[];
+
   // Private enrichment fields (only present on detail endpoint GET /api/transactions/{id})
   cardholder_name?: string;
   card_expiration_date?: string;
@@ -90,8 +95,22 @@ export interface TransactionFilters {
   reviewed?: boolean;
   search?: string;
   risk?: "LOW" | "MEDIUM" | "HIGH";
+  customers?: string[];   // restrict to these customer_refs
   limit?: number;
   offset?: number;
+}
+
+/** A customer typeahead hit from GET /api/customers/search. */
+export interface CustomerHit {
+  customer_ref: string;
+  name: string | null;
+}
+
+/** Search customers by ID (customer_ref) for the filter dropdown. */
+export async function searchCustomers(q: string, limit = 10): Promise<CustomerHit[]> {
+  if (!q.trim()) return [];
+  const params = new URLSearchParams({ q, limit: String(limit) });
+  return apiFetch<CustomerHit[]>(`/api/customers/search?${params.toString()}`);
 }
 
 /** GET /api/stats */
@@ -102,6 +121,10 @@ export interface Stats {
   pending_review: number;
   reviewed: number;
   avg_fraud_score: number;
+  /** SUM(amount_myr) of FRAUD transactions, in MYR */
+  balance_at_risk: number;
+  /** COUNT of auto-frozen cards */
+  compromised_cards: number;
 }
 
 /** Single entry in GET /api/charts/fraud-trend */
@@ -109,6 +132,7 @@ export interface FraudTrendEntry {
   date: string;   // "YYYY-MM-DD"
   fraud: number;
   legit: number;
+  amount_at_risk: number;   // SUM(amount_myr) of FRAUD txns in the bucket, MYR
 }
 
 /** Single bucket in GET /api/charts/score-distribution */
@@ -265,7 +289,7 @@ export async function getCustomerKyc(customerRef: string): Promise<KYCProfile> {
  *
  * @example
  * const stats = await getStats();
- * // { total, fraud_count, legit_count, pending_review, reviewed, avg_fraud_score }
+ * // { total, fraud_count, legit_count, pending_review, reviewed, avg_fraud_score, balance_at_risk, compromised_cards }
  */
 export async function getStats(): Promise<Stats> {
   return apiFetch<Stats>("/api/stats");
@@ -353,6 +377,194 @@ export async function getTriggerStats(): Promise<TriggerStats> {
   return apiFetch<TriggerStats>("/api/triggers/stats");
 }
 
+export interface ConfusionMatrix {
+  tp: number;   // fraud correctly caught
+  fp: number;   // legit wrongly flagged (false alarm)
+  tn: number;   // legit correctly cleared
+  fn: number;   // fraud missed
+}
+
+/** Held-out evaluation of the deployed model (offline, from model_metrics.json). */
+export interface ModelTestMetrics {
+  model:        string;
+  n_features:   number;
+  n_estimators: number;
+  class_weight: string;
+  methodology:  string;
+  test_size:    number;
+  train_size:   number;
+  positives:    number;   // actual fraud in the test set
+  negatives:    number;   // actual legit in the test set
+  confusion_matrix: ConfusionMatrix;
+  accuracy:     number;
+  precision:    number;
+  recall:       number;
+  f1:           number;
+  fpr:          number;
+  roc_auc:      number;
+  generated_at: string;
+}
+
+/** Same model's classification on all scored transactions in the DB right now. */
+export interface ModelLiveMetrics {
+  n_scored:   number;
+  positives:  number;
+  negatives:  number;
+  confusion_matrix: ConfusionMatrix;
+  accuracy:   number;
+  precision:  number;
+  recall:     number;
+  f1:         number;
+  fpr:        number;
+}
+
+export interface ModelPerformance {
+  test: ModelTestMetrics | null;   // null if the eval artifact hasn't been generated
+  live: ModelLiveMetrics;
+}
+
+/** Detection-model performance: held-out test metrics + live DB metrics. */
+export async function getModelPerformance(): Promise<ModelPerformance> {
+  return apiFetch<ModelPerformance>("/api/model/performance");
+}
+
+// ── Blockchain network ──────────────────────────────────────────────────────
+
+/** One Fabric node (orderer or peer) with its live operations-service status. */
+export interface BlockchainNode {
+  id:           string;
+  name:         string;
+  role:         "orderer" | "peer";
+  org:          string;
+  msp:          string;
+  endpoint:     string;
+  ops_port:     number;
+  status:       "up" | "unhealthy" | "down";
+  latency_ms:   number | null;
+  block_height: number | null;
+}
+
+export interface BlockchainNodes {
+  nodes:        BlockchainNode[];
+  nodes_up:     number;
+  nodes_total:  number;
+  all_healthy:  boolean;
+  channel:      string;
+  chaincode:    string;
+  block_height: number | null;
+  gateway_ok:   boolean;
+  checked_at:   string;
+}
+
+/** Live network health: per-node liveness + ledger height + gateway reachability. */
+export async function getBlockchainNodes(): Promise<BlockchainNodes> {
+  return apiFetch<BlockchainNodes>("/api/blockchain/nodes");
+}
+
+/** One block reduced to the header fields that form the hash chain. */
+export interface ChainBlock {
+  number:        number;
+  data_hash:     string;
+  previous_hash: string;
+  tx_count:      number;
+}
+
+export interface ChainState {
+  channel:             string;
+  height:              number;
+  current_block_hash:  string;
+  previous_block_hash: string;
+  blocks:              ChainBlock[];   // newest first
+  checked_at:          string;
+}
+
+/** Real ledger hash chain from qscc: tip hashes + the last N blocks. */
+export async function getChainState(blocks = 8): Promise<ChainState> {
+  return apiFetch<ChainState>(`/api/blockchain/chain?blocks=${blocks}`);
+}
+
+export interface IntegrityResult {
+  status:          "verified" | "tampered";
+  chain_total:     number;
+  db_total:        number;
+  checked:         number;
+  matched:         number;
+  mismatches:      number;
+  only_in_chain:   number;
+  only_in_db:      number;
+  mismatch_sample: { transaction_id: string; field: string; chain: unknown; db: unknown }[];
+  checked_at:      string;
+}
+
+/** Cross-check every on-chain record against the private DB (tamper evidence). */
+export async function getIntegrityCheck(): Promise<IntegrityResult> {
+  return apiFetch<IntegrityResult>("/api/audit/integrity-check");
+}
+
+// ── Frozen cards ────────────────────────────────────────────────────────────
+
+/** One row in the Frozen Cards list (GET /api/frozen-cards). */
+export interface FrozenCard {
+  card_hash:       string;
+  customer_ref:    string;
+  cardholder_name: string;
+  card_last4:      string;
+  frozen_at:       string;   // ISO; timestamp of the first fraud on the card
+  trigger_txn_id:  string;
+  trigger_reasons: string[];
+  fraud_count:     number;   // FRAUD txns on this card
+  amount_at_risk:  number;   // SUM(amount_myr) of those frauds, MYR
+  total_txns:      number;
+}
+
+export interface FrozenCardsSummary {
+  total:         number;
+  this_month:    number;   // freezes in the latest data month
+  total_at_risk: number;   // MYR across all frozen cards
+}
+
+export interface FrozenCardsResponse {
+  summary: FrozenCardsSummary;
+  cards:   FrozenCard[];
+}
+
+/** One transaction in a frozen card's history (GET /api/frozen-cards/{hash}). */
+export interface FrozenCardTxn {
+  transaction_id:  string;
+  timestamp:       string;
+  amount_myr:      number;
+  merchant_name:   string;
+  mcc:             string;
+  mode:            string;
+  location:        string;
+  fraud_score:     number;
+  predicted_label: string;
+  risk_reasons:    string[];
+  reviewed_by:     string;
+  is_post_freeze:  boolean;  // timestamp strictly after frozen_at
+}
+
+export interface FrozenCardDetail {
+  card_hash:       string;
+  customer_ref:    string;
+  cardholder_name: string;
+  card_last4:      string;
+  frozen_at:       string;
+  trigger_txn_id:  string;
+  trigger_reasons: string[];
+  transactions:    FrozenCardTxn[];  // oldest first
+}
+
+/** All auto-frozen cards + summary. */
+export async function getFrozenCards(): Promise<FrozenCardsResponse> {
+  return apiFetch<FrozenCardsResponse>("/api/frozen-cards");
+}
+
+/** One frozen card + its full transaction history (oldest first). */
+export async function getFrozenCard(cardHash: string): Promise<FrozenCardDetail> {
+  return apiFetch<FrozenCardDetail>(`/api/frozen-cards/${encodeURIComponent(cardHash)}`);
+}
+
 // ── Export ────────────────────────────────────────────────────────────────────
 
 /**
@@ -365,6 +577,8 @@ export interface ExportOptions {
   dateTo?:   string;            // YYYY-MM-DD
   format?:   "csv" | "xlsx";    // default csv
   pii?:      boolean;           // include decrypted PII (server enforces role)
+  sort?:     string;            // sort field key (whitelisted server-side)
+  order?:    "asc" | "desc";    // sort direction; default desc
 }
 
 export interface ExportMeta {
@@ -383,6 +597,7 @@ export async function getExportMeta(
   if (filters.reviewed !== undefined) params.set("reviewed", String(filters.reviewed));
   if (filters.search) params.set("search", filters.search);
   if (filters.risk) params.set("risk", filters.risk);
+  if (filters.customers?.length) params.set("customers", filters.customers.join(","));
   if (dates.dateFrom) params.set("date_from", dates.dateFrom);
   if (dates.dateTo) params.set("date_to", dates.dateTo);
   return apiFetch<ExportMeta>(`/api/export/transactions/meta?${params.toString()}`);
@@ -397,9 +612,12 @@ export async function exportTransactions(
   if (filters.reviewed !== undefined) params.set("reviewed", String(filters.reviewed));
   if (filters.search) params.set("search", filters.search);
   if (filters.risk) params.set("risk", filters.risk);
+  if (filters.customers?.length) params.set("customers", filters.customers.join(","));
   if (opts.columns && opts.columns.length) params.set("columns", opts.columns.join(","));
   if (opts.dateFrom) params.set("date_from", opts.dateFrom);
   if (opts.dateTo) params.set("date_to", opts.dateTo);
+  if (opts.sort) params.set("sort", opts.sort);
+  if (opts.order) params.set("order", opts.order);
   if (opts.pii) params.set("pii", "true");
   params.set("format", opts.format ?? "csv");
 
@@ -424,4 +642,52 @@ export async function exportTransactions(
   a.click();
   a.remove();
   URL.revokeObjectURL(url);
+}
+
+// ── Demo deck controls ──────────────────────────────────────────────────────
+
+export interface DemoStatus { running: boolean; pid: number | null; }
+
+export async function getDemoStatus(): Promise<DemoStatus> {
+  return apiFetch<DemoStatus>("/internal/demo-status");
+}
+
+export async function runDemo(opts?: { delay?: number }): Promise<{ status: string; pid: number; delay: number }> {
+  const params = new URLSearchParams();
+  if (opts?.delay !== undefined) params.set("delay", String(opts.delay));
+  const qs = params.toString() ? `?${params.toString()}` : "";
+  return apiFetch(`/internal/run-demo${qs}`, { method: "POST" });
+}
+
+export async function stopDemo(): Promise<{ status: string }> {
+  return apiFetch("/internal/stop-demo", { method: "POST" });
+}
+
+export async function resetDemoData(): Promise<{ status: string; deleted: number }> {
+  return apiFetch("/internal/reset-demo-data", { method: "POST" });
+}
+
+// ── Profile ──────────────────────────────────────────────────────────────────
+
+/** Per-analyst review activity (keyed on the logged-in user). */
+export interface ReviewStats {
+  reviews_done: number;
+  confirmed_fraud: number;
+  cleared: number;          // marked legitimate
+  amount_approved: number;  // sum of amount_myr for cleared txns
+  cards_unfrozen: number;
+}
+
+export async function getMyReviewStats(): Promise<ReviewStats> {
+  return apiFetch<ReviewStats>("/api/auth/me/review-stats");
+}
+
+export async function changePassword(
+  current_password: string,
+  new_password: string
+): Promise<{ status: string }> {
+  return apiFetch<{ status: string }>("/api/auth/change-password", {
+    method: "POST",
+    body: JSON.stringify({ current_password, new_password }),
+  });
 }
