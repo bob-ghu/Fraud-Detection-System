@@ -52,7 +52,9 @@ JWT_SECRET         = os.getenv("JWT_SECRET", "fraud-detection-secret-change-in-p
 JWT_ALGORITHM      = "HS256"
 JWT_EXPIRE_HOURS   = 8
 # Google "Sign in with Google" (SSO). Same Client ID as the frontend button.
-GOOGLE_CLIENT_ID   = os.getenv("GOOGLE_CLIENT_ID", "")
+# Public OAuth Client ID (safe to embed); env var overrides it. Used only as the
+# expected audience when verifying Google ID tokens, so a default is safe.
+GOOGLE_CLIENT_ID   = os.getenv("GOOGLE_CLIENT_ID", "315587208584-cuu3e21ppm52t1a4bioqv4aedp2glpmj.apps.googleusercontent.com")
 
 fabric = FabricClient(gateway_url=FABRIC_GATEWAY_URL)
 
@@ -90,6 +92,17 @@ def get_db():
     return psycopg2.connect(POSTGRES_DSN)
 
 
+def _utc_iso(dt) -> str:
+    """Serialize a *generated* timestamp (NOW()-sourced, e.g. reviewed_at /
+    created_at) as a UTC-aware ISO string so the browser localizes it to the
+    viewer's timezone. The DB runs in UTC and the column is naive, so we tag a
+    trailing 'Z'. NOT for the dataset transaction `timestamp` / `frozen_at`,
+    which are local wall-clock and shown as-is."""
+    if not dt:
+        return ""
+    return dt.isoformat() + ("Z" if dt.tzinfo is None else "")
+
+
 # ── Dashboard snapshot builder ────────────────────────────────
 # Reads from PostgreSQL (the read model) so the snapshot is available
 # immediately after the fraud consumer saves — no need to wait for
@@ -108,7 +121,8 @@ def _build_snapshot() -> dict:
                     COUNT(*) FILTER (WHERE predicted_label = 'LEGIT')                  AS legit_count,
                     COUNT(*) FILTER (WHERE predicted_label = 'FRAUD'
                                      AND reviewed_by IS NULL)                          AS pending_review,
-                    COUNT(*) FILTER (WHERE reviewed_by IS NOT NULL)                    AS reviewed,
+                    COUNT(*) FILTER (WHERE predicted_label = 'FRAUD'
+                                     AND reviewed_by IS NOT NULL)                      AS reviewed,
                     COALESCE(AVG(fraud_score), 0)                                      AS avg_fraud_score,
                     COALESCE(SUM(amount_myr) FILTER (WHERE predicted_label = 'FRAUD'), 0) AS balance_at_risk
                 FROM private_transactions
@@ -150,7 +164,7 @@ def _build_snapshot() -> dict:
                     transaction_id, timestamp::text, amount_myr, merchant_name,
                     customer_ref, fraud_score, predicted_label, ml_prediction,
                     rule_flag, risk_reasons, ground_truth_label,
-                    reviewed_by, reviewed_at::text,
+                    reviewed_by, reviewed_at,
                     mcc, mode, location, ic_hash, masked_card_number,
                     EXISTS (SELECT 1 FROM frozen_cards fc
                             WHERE fc.card_hash = private_transactions.card_hash) AS card_frozen
@@ -171,6 +185,7 @@ def _build_snapshot() -> dict:
                 txn = dict(zip(cols, r))
                 txn["fraud_score"] = float(txn["fraud_score"]) if txn["fraud_score"] is not None else 0.0
                 txn["amount_myr"]  = float(txn["amount_myr"])  if txn["amount_myr"]  is not None else 0.0
+                txn["reviewed_at"] = _utc_iso(txn["reviewed_at"])  # generated → UTC-tagged for the browser
                 rr = txn["risk_reasons"]
                 txn["risk_reasons"] = json.loads(rr) if isinstance(rr, str) else (rr or [])
                 recent.append(txn)
@@ -494,8 +509,8 @@ def list_transactions(
             "risk_reasons":       risk_reasons,
             "ground_truth_label": int(row[15]) if row[15] is not None else 0,
             "reviewed_by":        row[16] or "",
-            "reviewed_at":        row[17].isoformat() if row[17] else "",
-            "created_at":         row[18].isoformat() if row[18] else "",
+            "reviewed_at":        _utc_iso(row[17]),
+            "created_at":         _utc_iso(row[18]),
             "created_by":         "",
             "card_frozen":         frozen_at is not None,
             "card_frozen_at":      frozen_at.isoformat() if frozen_at else "",
@@ -756,7 +771,7 @@ def export_transactions(
             "rules_triggered": "; ".join(reasons),
             "ground_truth":    int(row[14]) if row[14] is not None else "",
             "reviewed_by":     row[15] or "",
-            "reviewed_at":     row[16].isoformat() if row[16] else "",
+            "reviewed_at":     _utc_iso(row[16]),
         }
         if pii:
             v["cardholder_name"] = row[17] or ""
@@ -896,8 +911,8 @@ def get_customer_transactions(customer_ref: str, limit: int = Query(20, le=50)):
             "risk_reasons":       risk_reasons,
             "ground_truth_label": int(row[15]) if row[15] is not None else 0,
             "reviewed_by":        row[16] or "",
-            "reviewed_at":        row[17].isoformat() if row[17] else "",
-            "created_at":         row[18].isoformat() if row[18] else "",
+            "reviewed_at":        _utc_iso(row[17]),
+            "created_at":         _utc_iso(row[18]),
             "created_by":         "",
         }
 
@@ -944,7 +959,7 @@ def get_transaction(transaction_id: str):
             blockchain_data["ic_number"]           = _decrypt(row[2])
             blockchain_data["card_number"]         = _decrypt(row[3])
             blockchain_data["private_reviewed_by"] = row[4]
-            blockchain_data["private_reviewed_at"] = str(row[5]) if row[5] else ""
+            blockchain_data["private_reviewed_at"] = _utc_iso(row[5])
             blockchain_data["notes"]               = row[6]
 
             frozen_at = row[7]
@@ -997,18 +1012,29 @@ def review_transaction(transaction_id: str, body: ReviewRequest):
         # freeze (unfreezes when no standing fraud remains on the card).
         with conn.cursor() as cur:
             cur.execute(
-                "SELECT card_hash FROM private_transactions WHERE transaction_id = %s",
+                "SELECT card_hash, merchant_name, amount_myr "
+                "FROM private_transactions WHERE transaction_id = %s",
                 (transaction_id,),
             )
             r = cur.fetchone()
+        unfroze = False
         if r and r[0]:
-            private_store.reconcile_card_freeze(r[0])
+            unfroze = private_store.reconcile_card_freeze(r[0])
         private_store.close()
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Postgres update failed: {e}")
 
-    # Notify all SSE clients that a review was just submitted
-    _notify_clients("review", {"transaction_id": transaction_id})
+    # Notify all SSE clients. Clearing a false-positive that unfreezes the card
+    # gets its own event so the UI can announce it (mirrors the freeze toast);
+    # otherwise it's a plain review (both trigger a dashboard refresh).
+    if unfroze:
+        _notify_clients("unfreeze", {
+            "transaction_id": transaction_id,
+            "merchant_name":  r[1] or "",
+            "amount_myr":     float(r[2]) if r[2] is not None else 0.0,
+        })
+    else:
+        _notify_clients("review", {"transaction_id": transaction_id})
 
     return {"status": "SUCCESS", "transaction_id": transaction_id}
 
@@ -1074,7 +1100,8 @@ def get_stats():
                     COUNT(*) FILTER (WHERE predicted_label = 'LEGIT')                  AS legit_count,
                     COUNT(*) FILTER (WHERE predicted_label = 'FRAUD'
                                      AND reviewed_by IS NULL)                          AS pending_review,
-                    COUNT(*) FILTER (WHERE reviewed_by IS NOT NULL)                    AS reviewed,
+                    COUNT(*) FILTER (WHERE predicted_label = 'FRAUD'
+                                     AND reviewed_by IS NOT NULL)                      AS reviewed,
                     COALESCE(AVG(fraud_score), 0)                                      AS avg_fraud_score,
                     COALESCE(SUM(amount_myr) FILTER (WHERE predicted_label = 'FRAUD'), 0) AS balance_at_risk
                 FROM private_transactions
@@ -1845,10 +1872,21 @@ async def stream_dashboard(request: Request):
                         yield "event: reset\ndata: {}\n\n"
                         return
 
+                    # Pass-through events the client reacts to directly (e.g. an
+                    # unfreeze toast). Collect from this event and the drain below.
+                    passthrough = []
+                    if isinstance(event_data, dict) and event_data.get("type") == "unfreeze":
+                        passthrough.append(event_data)
+
                     # Debounce: drain any events that stacked up while
                     # we were building the last snapshot
                     while not queue.empty():
-                        queue.get_nowait()
+                        ev = queue.get_nowait()
+                        if isinstance(ev, dict) and ev.get("type") == "unfreeze":
+                            passthrough.append(ev)
+
+                    for ev in passthrough:
+                        yield f"event: unfreeze\ndata: {json.dumps(ev)}\n\n"
 
                     try:
                         snapshot = await asyncio.get_event_loop().run_in_executor(
